@@ -135,5 +135,5 @@ Open `http://localhost:5173` in your browser.
 
 - Regression suite: 6/6 passing; typecheck and build reported passing.
 - Live verification: English tutor, native PDF upload, Tamil reply, Tanglish quiz, spoiler shield, retry scoring, saved notes, English PDF export, and mobile quiz interaction.
-- The post-fix native PDF reply routing has automated regression coverage; final live PDF Simplifier readback was interrupted by the development server restart and remains to be verified.
+- Post-fix live PDF QA (31 December 2026): a synthetic glider-experiment PDF was uploaded through the IBM native chat. IBM returned the correct Tamil summary (12, 18 and 15 m; mean 15 m; longest Trial B at 18 m) in 34 seconds; `sent=1`, `uniqueReplies=1`, the flow notice was filtered and the toolbar returned to `Live IBM Agent`. The exact synthetic marker was omitted from the final answer. The SDK still emitted `native len=0` without a document hint and the completed reply had no `doc=true` diagnostic; the separate PDF Simplifier result pane remained empty. Native chat works, but app-side PDF reply routing remains a known limitation. Do not represent this as a fully passing end-to-end PDF Simplifier test.
 - IBM deployment and local signing credentials are not included in this repository. Configure your own instance before running the live integration.
