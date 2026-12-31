@@ -9,7 +9,7 @@
     "dev:all": "node server/devAll.mjs",
     "token-server": "node server/wxoTokenServer.mjs",
     "generate-keys": "node server/generateKeys.mjs",
-    "test": "node --test tests/regression.test.ts",
+    "test": "node --test tests/regression.test.ts tests/vercel.test.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit"
@@ -35,3 +35,4 @@
     "vite": "^8.4.6"
   }
 }
+
