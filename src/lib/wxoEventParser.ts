@@ -335,6 +335,16 @@ export function extractReplyInfo(event: WxOMessageEvent): ParsedReplyInfo {
   };
 }
 
+export const PDF_INTENT_TTL_MS = 5 * 60 * 1000;
+
+export interface OneShotPdfIntent {
+  topic: string;
+  level: PendingPromptMeta['level'];
+  language: PendingPromptMeta['language'];
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface TurnCommitDecision {
   action: 'ignore' | 'commit-new' | 'commit-update';
   incrementCount: boolean;
@@ -343,20 +353,52 @@ export interface TurnCommitDecision {
 
 /**
  * Pure stateful deduplication + correlation tracker for IBM send/receive turns.
- * Shared by wxoChat.ts and unit regression tests.
+ * Keeps explicit one-shot PDF intent routing strictly separate from SDK doc evidence.
  */
 export function createTurnTracker(duplicateWindowMs = 2_500) {
   const seenSentIds = new Set<string>();
   const seenReplyIds = new Set<string>();
   const replyTextById = new Map<string, string>();
+  const metaByReplyId = new Map<string, PendingPromptMeta | null>();
   const pendingMetaByParentId = new Map<string, PendingPromptMeta>();
   let pendingQueue: PendingPromptMeta[] = [];
+  let activePdfIntent: OneShotPdfIntent | null = null;
   let lastSentSig = { text: '', at: 0 };
   let lastAnonReply = { text: '', at: 0 };
 
+  const getValidIntent = (now: number): OneShotPdfIntent | null => {
+    if (!activePdfIntent) return null;
+    if (now >= activePdfIntent.expiresAt) {
+      activePdfIntent = null;
+      return null;
+    }
+    return activePdfIntent;
+  };
+
   return {
+    setPdfIntent(intent: OneShotPdfIntent): void {
+      activePdfIntent = intent;
+    },
+
+    clearPdfIntent(): boolean {
+      const hadIntent = activePdfIntent !== null;
+      activePdfIntent = null;
+      return hadIntent;
+    },
+
+    getActivePdfIntent(now = Date.now()): OneShotPdfIntent | null {
+      return getValidIntent(now);
+    },
+
     queueAppMeta(meta: PendingPromptMeta): void {
-      pendingQueue.push(meta);
+      // An unrelated app-initiated send cancels any dangling one-shot PDF intent
+      if (meta.kind !== 'pdf') {
+        activePdfIntent = null;
+      }
+      pendingQueue.push({
+        ...meta,
+        routingSource: meta.routingSource ?? 'app',
+      });
       if (pendingQueue.length > 8) {
         pendingQueue = pendingQueue.slice(-8);
       }
@@ -366,10 +408,20 @@ export function createTurnTracker(duplicateWindowMs = 2_500) {
       info: ParsedSentInfo,
       fallbackMeta: Omit<PendingPromptMeta, 'sentAt'>,
       now = Date.now(),
-    ): { accepted: boolean; meta: PendingPromptMeta | null } {
+    ): {
+      accepted: boolean;
+      meta: PendingPromptMeta | null;
+      consumedPdfIntent: boolean;
+      expiredPdfIntent: boolean;
+    } {
       if (info.messageId) {
         if (seenSentIds.has(info.messageId)) {
-          return { accepted: false, meta: null };
+          return {
+            accepted: false,
+            meta: null,
+            consumedPdfIntent: false,
+            expiredPdfIntent: false,
+          };
         }
         seenSentIds.add(info.messageId);
       } else if (
@@ -377,7 +429,12 @@ export function createTurnTracker(duplicateWindowMs = 2_500) {
         info.text === lastSentSig.text &&
         now - lastSentSig.at < 1500
       ) {
-        return { accepted: false, meta: null };
+        return {
+          accepted: false,
+          meta: null,
+          consumedPdfIntent: false,
+          expiredPdfIntent: false,
+        };
       }
 
       if (info.text) {
@@ -385,17 +442,43 @@ export function createTurnTracker(duplicateWindowMs = 2_500) {
       }
 
       let correlated: PendingPromptMeta | null = null;
+      let consumedPdfIntent = false;
+      const hadIntentBeforeCheck = activePdfIntent !== null;
+      const validIntent = getValidIntent(now);
+      const expiredPdfIntent = hadIntentBeforeCheck && validIntent === null;
+
       if (pendingQueue.length > 0) {
         // Attach the messageId to the oldest queued app prompt so parentMessageId matches deterministically
         correlated = pendingQueue[0];
         if (info.messageId && !pendingMetaByParentId.has(info.messageId)) {
           pendingMetaByParentId.set(info.messageId, correlated);
         }
+      } else if (validIntent) {
+        // Explicit one-shot PDF intent consumed on the very next native send, even if SDK reports len=0
+        activePdfIntent = null;
+        consumedPdfIntent = true;
+        const intentMeta: PendingPromptMeta = {
+          kind: 'pdf',
+          routingSource: 'intent',
+          sdkDocEvidence: info.hasDocumentHint,
+          topic: info.attachmentNames[0] || validIntent.topic || 'PDF Chat Request',
+          prompt: info.text || '(Sent in IBM chat with PDF intent active)',
+          level: validIntent.level,
+          language: validIntent.language,
+          sentAt: now,
+        };
+        pendingQueue.push(intentMeta);
+        if (info.messageId) {
+          pendingMetaByParentId.set(info.messageId, intentMeta);
+        }
+        correlated = intentMeta;
       } else {
-        // ALWAYS enqueue a placeholder for native sends (even when native len=0!) so PDF replies correlate properly
+        // Normal native send (including len=0 with no hints) stays general unless SDK provides doc evidence
         const nativeMeta: PendingPromptMeta = {
           ...fallbackMeta,
           kind: info.hasDocumentHint ? 'pdf' : fallbackMeta.kind,
+          routingSource: info.hasDocumentHint ? 'sdk-doc' : 'native',
+          sdkDocEvidence: info.hasDocumentHint,
           topic: info.attachmentNames[0] || fallbackMeta.topic,
           sentAt: now,
         };
@@ -406,7 +489,7 @@ export function createTurnTracker(duplicateWindowMs = 2_500) {
         correlated = nativeMeta;
       }
 
-      return { accepted: true, meta: correlated };
+      return { accepted: true, meta: correlated, consumedPdfIntent, expiredPdfIntent };
     },
 
     evaluateReceive(
@@ -440,9 +523,11 @@ export function createTurnTracker(duplicateWindowMs = 2_500) {
         lastAnonReply = { text: info.text, at: now };
       }
 
-      // Correlate by exact parentMessageId first, then FIFO queue
+      // Preserve the original correlated metadata on late/streaming in-place updates
       let meta: PendingPromptMeta | null = null;
-      if (info.parentMessageId && pendingMetaByParentId.has(info.parentMessageId)) {
+      if (isUpdate && info.messageId && metaByReplyId.has(info.messageId)) {
+        meta = metaByReplyId.get(info.messageId) ?? null;
+      } else if (info.parentMessageId && pendingMetaByParentId.has(info.parentMessageId)) {
         meta = pendingMetaByParentId.get(info.parentMessageId)!;
         if (!isUpdate) {
           pendingMetaByParentId.delete(info.parentMessageId);
@@ -455,20 +540,26 @@ export function createTurnTracker(duplicateWindowMs = 2_500) {
         }
       }
 
-      // If IBM's step_history/documentIds prove this was a PDF/chat_with_docs turn, upgrade kind='pdf' faithfully
+      // Keep SDK-observed doc evidence strictly separate from explicit intent-based routing
       if (info.isDocumentReply) {
-        if (meta && meta.kind === 'general') {
+        if (meta) {
           meta = {
             ...meta,
             kind: 'pdf',
+            sdkDocEvidence: true,
+            routingSource: meta.routingSource === 'intent' ? 'intent' : 'sdk-doc',
             topic:
-              meta.topic === 'IBM Chat Session' || meta.topic === 'Uploaded PDF Document'
+              meta.topic === 'IBM Chat Session' ||
+              meta.topic === 'Uploaded PDF Document' ||
+              meta.topic === 'PDF Chat Request'
                 ? 'Uploaded PDF Summary'
                 : meta.topic,
           };
-        } else if (!meta) {
+        } else {
           meta = {
             kind: 'pdf',
+            routingSource: 'sdk-doc',
+            sdkDocEvidence: true,
             topic: 'Uploaded PDF Summary',
             prompt: '(Uploaded PDF document in IBM chat)',
             level: fallbackLevel,
@@ -476,6 +567,16 @@ export function createTurnTracker(duplicateWindowMs = 2_500) {
             sentAt: now,
           };
         }
+      } else if (meta && meta.routingSource === 'intent') {
+        meta = {
+          ...meta,
+          kind: 'pdf',
+          sdkDocEvidence: Boolean(meta.sdkDocEvidence),
+        };
+      }
+
+      if (info.messageId) {
+        metaByReplyId.set(info.messageId, meta);
       }
 
       return {
@@ -488,6 +589,7 @@ export function createTurnTracker(duplicateWindowMs = 2_500) {
     resetPending(): void {
       pendingQueue = [];
       pendingMetaByParentId.clear();
+      activePdfIntent = null;
     },
 
     getPendingCount(): number {

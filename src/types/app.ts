@@ -23,6 +23,7 @@ export type NoteStyle =
   | '16-Mark Answer';
 
 export type ActivityKind = 'tutor' | 'pdf' | 'quiz' | 'notes' | 'general';
+export type RoutingSource = 'app' | 'intent' | 'sdk-doc' | 'native' | 'manual';
 
 export interface UserPreferences {
   level: LearningLevel;
@@ -42,6 +43,8 @@ export interface ConversationEntry {
   id: string;
   messageId?: string;
   kind: ActivityKind;
+  routingSource?: RoutingSource;
+  sdkDocEvidence?: boolean;
   topic: string;
   prompt: string;
   reply: string;
@@ -106,6 +109,8 @@ export interface ActivityRecord {
 
 export interface PendingPromptMeta {
   kind: ActivityKind;
+  routingSource?: RoutingSource;
+  sdkDocEvidence?: boolean;
   topic: string;
   prompt: string;
   level: LearningLevel;

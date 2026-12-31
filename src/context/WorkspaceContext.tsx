@@ -39,6 +39,7 @@ interface WorkspaceContextValue {
   setSelectedNoteId: (id: string | null) => void;
   recordActivity: (kind: ActivityKind, title: string, detail: string) => void;
   deleteConversation: (id: string) => void;
+  promoteConversationToPdf: (id: string) => boolean;
   clearConversations: () => void;
   saveNote: (note: Omit<SavedNote, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) => SavedNote;
   deleteNote: (id: string) => void;
@@ -93,9 +94,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (payload.isUpdate && payload.messageId) {
           const existingIdx = prev.findIndex((c) => c.messageId === payload.messageId);
           if (existingIdx !== -1) {
+            const existing = prev[existingIdx];
             const copy = [...prev];
             copy[existingIdx] = {
-              ...copy[existingIdx],
+              ...existing,
+              kind: existing.kind === 'pdf' ? 'pdf' : (meta?.kind ?? existing.kind),
+              routingSource:
+                existing.routingSource === 'manual'
+                  ? 'manual'
+                  : (existing.routingSource ?? meta?.routingSource ?? 'native'),
+              sdkDocEvidence: Boolean(existing.sdkDocEvidence || meta?.sdkDocEvidence),
               reply: payload.text,
               updatedAt: now,
             };
@@ -107,6 +115,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           id: makeId('conv'),
           messageId: payload.messageId,
           kind: meta?.kind ?? 'general',
+          routingSource: meta?.routingSource ?? 'native',
+          sdkDocEvidence: Boolean(meta?.sdkDocEvidence),
           topic: meta?.topic || 'IBM Chat Session',
           prompt: meta?.prompt || '(Sent directly in IBM chat widget)',
           reply: payload.text,
@@ -140,6 +150,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const deleteConversation = useCallback((id: string) => {
     setConversations((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const promoteConversationToPdf = useCallback(
+    (id: string): boolean => {
+      const target = conversations.find((item) => item.id === id);
+      if (!target) return false;
+      const now = Date.now();
+      setConversations((prev) =>
+        prev.map((item) =>
+          item.id === id
+            ? {
+                ...item,
+                kind: 'pdf',
+                routingSource: 'manual',
+                sdkDocEvidence: Boolean(item.sdkDocEvidence),
+                updatedAt: now,
+              }
+            : item,
+        ),
+      );
+      recordActivity('pdf', 'Marked IBM reply as PDF result', target.topic);
+      return true;
+    },
+    [conversations, recordActivity],
+  );
 
   const clearConversations = useCallback(() => {
     setConversations([]);
@@ -240,6 +274,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setSelectedNoteId,
       recordActivity,
       deleteConversation,
+      promoteConversationToPdf,
       clearConversations,
       saveNote,
       deleteNote,
@@ -256,6 +291,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectedNoteId,
       recordActivity,
       deleteConversation,
+      promoteConversationToPdf,
       clearConversations,
       saveNote,
       deleteNote,

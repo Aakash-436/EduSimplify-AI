@@ -10,6 +10,8 @@ import {
 } from 'react';
 import { WXO_PUBLIC_CONFIG } from '../config/wxo';
 import {
+  armWxoPdfIntent,
+  cancelWxoPdfIntent,
   clearWxoReplyTimeoutFlag,
   ensureWxoChatInitialized,
   getWxoSnapshot,
@@ -20,7 +22,12 @@ import {
   tryOpenWxoChat,
   type WxoChatSnapshot,
 } from '../lib/wxoChat';
-import type { ChatPanelMode, PendingPromptMeta } from '../types/app';
+import type {
+  ChatPanelMode,
+  LearningLanguage,
+  LearningLevel,
+  PendingPromptMeta,
+} from '../types/app';
 
 export type ToastTone = 'success' | 'info' | 'warning' | 'error';
 export type QuizShieldReason = 'generating' | 'active' | null;
@@ -56,6 +63,9 @@ interface WxoContextValue {
   copyPrompt: (prompt: string, label?: string) => Promise<boolean>;
   restartChat: () => Promise<boolean>;
   openChat: () => void;
+  openPdfChat: (topic: string, level: LearningLevel, language: LearningLanguage) => boolean;
+  armPdfIntent: (topic: string, level: LearningLevel, language: LearningLanguage) => boolean;
+  cancelPdfIntent: (reason?: string) => void;
   expandChat: () => void;
   closeChat: () => void;
   retryLoader: () => void;
@@ -174,6 +184,36 @@ export function WxoProvider({ children }: { children: ReactNode }) {
     tryOpenWxoChat();
   }, []);
 
+  const armPdfIntent = useCallback(
+    (topic: string, level: LearningLevel, language: LearningLanguage) => {
+      if (shieldActiveRef.current) {
+        setQuizShieldNoticeOpen(true);
+        return false;
+      }
+      armWxoPdfIntent(topic, level, language);
+      return true;
+    },
+    [],
+  );
+
+  const cancelPdfIntent = useCallback((reason?: string) => {
+    cancelWxoPdfIntent(reason);
+  }, []);
+
+  const openPdfChat = useCallback(
+    (topic: string, level: LearningLevel, language: LearningLanguage) => {
+      if (shieldActiveRef.current) {
+        setQuizShieldNoticeOpen(true);
+        return false;
+      }
+      armWxoPdfIntent(topic, level, language);
+      setPanelModeRaw((prev) => (prev === 'expanded' ? 'expanded' : 'docked'));
+      tryOpenWxoChat();
+      return true;
+    },
+    [],
+  );
+
   const expandChat = useCallback(() => {
     if (shieldActiveRef.current) {
       setQuizShieldNoticeOpen(true);
@@ -288,6 +328,9 @@ export function WxoProvider({ children }: { children: ReactNode }) {
       copyPrompt,
       restartChat,
       openChat,
+      openPdfChat,
+      armPdfIntent,
+      cancelPdfIntent,
       expandChat,
       closeChat,
       retryLoader,
@@ -312,6 +355,9 @@ export function WxoProvider({ children }: { children: ReactNode }) {
       copyPrompt,
       restartChat,
       openChat,
+      openPdfChat,
+      armPdfIntent,
+      cancelPdfIntent,
       expandChat,
       closeChat,
       retryLoader,

@@ -5,10 +5,14 @@ import {
   BookmarkPlus,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  FileCheck2,
   MessageSquare,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { PromptActionBar } from '../components/ui/PromptActionBar';
 import { RichContent } from '../components/ui/RichContentLazy';
@@ -36,19 +40,25 @@ function formatBytes(bytes: number): string {
 
 export function PdfSimplifierSection() {
   const { level, language } = usePreferences();
-  const { latestPdfReply, saveNote } = useWorkspace();
-  const { openChat, copyPrompt, pushToast } = useWxo();
+  const { conversations, latestPdfReply, promoteConversationToPdf, saveNote } = useWorkspace();
+  const { snapshot, openPdfChat, cancelPdfIntent, copyPrompt, pushToast } = useWxo();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<PdfPromptMode>('simple-summary');
   const [focusArea, setFocusArea] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [copiedQuick, setCopiedQuick] = useState(false);
+  const [showPromotePicker, setShowPromotePicker] = useState(false);
   const [selectedFile, setSelectedFile] = useState<{
     name: string;
     size: number;
   } | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+
+  const generalReplies = useMemo(
+    () => conversations.filter((c) => c.kind === 'general').slice(0, 5),
+    [conversations],
+  );
 
   const prompt = useMemo(
     () => buildPdfPrompt(mode, level, language, focusArea, selectedFile?.name),
@@ -80,12 +90,37 @@ export function PdfSimplifierSection() {
     }
 
     setSelectedFile({ name: file.name, size: file.size });
-    openChat();
-    pushToast(
-      'info',
-      'File validated — attach in IBM chat',
-      `Click ↑̄ in the docked panel to attach "${file.name}", then send your prompt from the chat bar so IBM binds the PDF.`,
-    );
+    const opened = openPdfChat(file.name, level, language);
+    if (opened) {
+      pushToast(
+        'info',
+        'PDF chat armed — attach in IBM chat',
+        `Click ↑̄ in the docked panel to attach "${file.name}" and send. Your next native send routes here.`,
+      );
+    }
+  };
+
+  const handleOpenPdfChat = () => {
+    const topic = selectedFile?.name || 'PDF Simplifier Upload';
+    openPdfChat(topic, level, language);
+  };
+
+  const handleRemoveSelectedFile = () => {
+    if (selectedFile && snapshot.pdfIntent?.topic === selectedFile.name) {
+      cancelPdfIntent('cancelled');
+    }
+    setSelectedFile(null);
+  };
+
+  const handlePromoteReply = (id: string) => {
+    if (promoteConversationToPdf(id)) {
+      setShowPromotePicker(false);
+      pushToast(
+        'success',
+        'Marked IBM reply as PDF result',
+        'Saved with manual routing label (no SDK document evidence asserted).',
+      );
+    }
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -98,7 +133,7 @@ export function PdfSimplifierSection() {
     const ok = await copyPrompt(prompt, 'PDF prompt');
     if (ok) {
       setCopiedQuick(true);
-      openChat();
+      handleOpenPdfChat();
       window.setTimeout(() => setCopiedQuick(false), 1800);
     }
   };
@@ -131,13 +166,43 @@ export function PdfSimplifierSection() {
 
           <button
             type="button"
-            onClick={openChat}
+            onClick={handleOpenPdfChat}
             className="focus-ring liquid-btn inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-xs font-medium text-ink"
           >
             <MessageSquare className="size-3.5 text-ibm" />
-            Open Chat
+            Open PDF Chat
           </button>
         </div>
+
+        {snapshot.pdfIntent && (
+          <div
+            role="status"
+            className="glass-subtle mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-ibm/30 bg-ibm-soft/45 px-4 py-2.5 text-xs"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <FileCheck2 className="size-4 shrink-0 text-ibm" aria-hidden="true" />
+              <p className="min-w-0 text-ink">
+                <span className="font-semibold">Next chat send routes to PDF Simplifier</span>
+                <span className="text-ink-muted">
+                  {' '}
+                  · one-shot intent ({snapshot.pdfIntent.topic}) until{' '}
+                  {new Date(snapshot.pdfIntent.expiresAt).toLocaleTimeString('en-IN', {
+                    hour12: false,
+                  })}
+                  ; not proof of document grounding.
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => cancelPdfIntent('cancelled')}
+              className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-panel-muted hover:text-ink"
+            >
+              <X className="size-3" />
+              Cancel
+            </button>
+          </div>
+        )}
 
         {/* Clean validation dropzone (no fragile shadow-DOM file injection) */}
         <div
@@ -224,7 +289,7 @@ export function PdfSimplifierSection() {
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedFile(null)}
+                onClick={handleRemoveSelectedFile}
                 className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-danger-bg hover:text-danger"
                 aria-label="Remove selected file"
               >
@@ -295,12 +360,43 @@ export function PdfSimplifierSection() {
       {latestPdfReply && (
         <section className="glass-panel rounded-[26px] p-6 sm:p-7">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3.5">
-            <div className="min-w-0">
-              <h3 className="truncate text-sm font-semibold text-ink">
-                {latestPdfReply.topic}
-              </h3>
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="truncate text-sm font-semibold text-ink">
+                  {latestPdfReply.topic}
+                </h3>
+                {latestPdfReply.sdkDocEvidence ? (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ok-bg px-2.5 py-0.5 text-[10px] font-semibold text-ok"
+                    title="IBM SDK receive payload reported document or chat_with_docs tool evidence"
+                  >
+                    SDK doc evidence
+                  </span>
+                ) : latestPdfReply.routingSource === 'manual' ? (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-panel-muted px-2.5 py-0.5 text-[10px] font-semibold text-ink-muted"
+                    title="Manually selected by you from recent IBM chat replies; no SDK doc evidence observed"
+                  >
+                    User-confirmed PDF result
+                  </span>
+                ) : latestPdfReply.routingSource === 'intent' ? (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ibm-soft px-2.5 py-0.5 text-[10px] font-semibold text-ibm"
+                    title="Captured via explicit one-shot PDF intent; SDK omitted document/tool metadata"
+                  >
+                    Routed by PDF intent (not SDK-verified)
+                  </span>
+                ) : null}
+              </div>
               <p className="text-[11px] text-ink-muted">
                 {latestPdfReply.level} · {latestPdfReply.language}
+                {latestPdfReply.sdkDocEvidence && latestPdfReply.routingSource === 'intent'
+                  ? ' · Opened via PDF intent, SDK confirmed doc evidence'
+                  : latestPdfReply.routingSource === 'intent'
+                    ? ' · SDK omitted doc metadata; groundedness not SDK-verified'
+                    : latestPdfReply.routingSource === 'manual'
+                      ? ' · Manually promoted from IBM chat'
+                      : ''}
               </p>
             </div>
             <button
@@ -315,6 +411,58 @@ export function PdfSimplifierSection() {
           <div className="mt-4">
             <RichContent content={latestPdfReply.reply} />
           </div>
+        </section>
+      )}
+
+      {generalReplies.length > 0 && (
+        <section className="glass-subtle rounded-[22px] p-4 sm:p-5">
+          <button
+            type="button"
+            onClick={() => setShowPromotePicker((prev) => !prev)}
+            className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+            aria-expanded={showPromotePicker}
+          >
+            <span className="text-xs font-semibold text-ink">
+              Use a recent IBM reply as PDF result
+              <span className="ml-1.5 font-normal text-ink-muted">
+                ({generalReplies.length} unrouted)
+              </span>
+            </span>
+            {showPromotePicker ? (
+              <ChevronUp className="size-4 text-ink-muted" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="size-4 text-ink-muted" aria-hidden="true" />
+            )}
+          </button>
+
+          {showPromotePicker && (
+            <div className="mt-3 space-y-2 border-t pt-3">
+              <p className="text-[11px] text-ink-muted">
+                For ambiguous turns sent without PDF intent, confirm which real IBM reply belongs here. This does not mark SDK document evidence.
+              </p>
+              {generalReplies.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-panel-solid/60 px-3.5 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold text-ink">{entry.topic}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-ink-muted">
+                      {new Date(entry.updatedAt).toLocaleTimeString('en-IN', { hour12: false })} ·{' '}
+                      {entry.reply.length} chars · {entry.reply.slice(0, 88)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handlePromoteReply(entry.id)}
+                    className="focus-ring liquid-btn shrink-0 cursor-pointer rounded-full px-3 py-1.5 text-[11px] font-semibold text-ibm"
+                  >
+                    Use this IBM reply as PDF result
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
     </div>

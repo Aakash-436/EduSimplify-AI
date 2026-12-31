@@ -47,7 +47,7 @@ function EduSimplifyShell() {
     loadSidebarCollapsed(),
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const { panelMode } = useWxo();
+  const { panelMode, cancelPdfIntent } = useWxo();
 
   const handleToggleCollapse = () => {
     setSidebarCollapsed((prev) => {
@@ -58,6 +58,9 @@ function EduSimplifyShell() {
   };
 
   const handleSelectSection = (id: SectionId) => {
+    if (id !== 'pdf') {
+      cancelPdfIntent('cleared-nav');
+    }
     setActiveSection(id);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };

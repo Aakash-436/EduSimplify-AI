@@ -9,12 +9,13 @@ import {
 } from '../config/wxo';
 import { loadPreferences } from './storage';
 import {
+  PDF_INTENT_TTL_MS,
   createTurnTracker,
   extractReplyInfo,
   extractSentInfo,
   type ParsedReplyInfo,
 } from './wxoEventParser';
-import type { PendingPromptMeta, ThemeMode } from '../types/app';
+import type { LearningLanguage, LearningLevel, PendingPromptMeta, ThemeMode } from '../types/app';
 import type { WxOChatInstance } from '../types/wxo';
 
 export type WxoStatus =
@@ -53,11 +54,17 @@ export interface WxoReplyPayload {
   pendingMeta: PendingPromptMeta | null;
 }
 
+export interface WxoPdfIntentSnapshot {
+  topic: string;
+  expiresAt: number;
+}
+
 export interface WxoChatSnapshot {
   status: WxoStatus;
   initialWidgetTheme: ThemeMode;
   authTokenAttached: boolean;
   authTokenExpiresAt: number | null;
+  pdfIntent: WxoPdfIntentSnapshot | null;
   scriptLoaded: boolean;
   initCalled: boolean;
   onLoadFired: boolean;
@@ -96,6 +103,7 @@ let snapshot: WxoChatSnapshot = {
   initialWidgetTheme: 'light',
   authTokenAttached: false,
   authTokenExpiresAt: null,
+  pdfIntent: null,
   scriptLoaded: false,
   initCalled: false,
   onLoadFired: false,
@@ -115,6 +123,7 @@ let initAttemptStarted = false;
 let loadTimeoutHandle: number | null = null;
 let replyTimeoutHandle: number | null = null;
 let streamSettleHandle: number | null = null;
+let pdfIntentExpiryHandle: number | null = null;
 let pendingStreamDraft: ParsedReplyInfo | null = null;
 let proactiveRefreshHandle: number | null = null;
 let inFlightTokenPromise: Promise<TokenResponse> | null = null;
@@ -170,6 +179,55 @@ function clearStreamSettle(): void {
     streamSettleHandle = null;
   }
   pendingStreamDraft = null;
+}
+
+function clearPdfIntentTimer(): void {
+  if (pdfIntentExpiryHandle !== null) {
+    window.clearTimeout(pdfIntentExpiryHandle);
+    pdfIntentExpiryHandle = null;
+  }
+}
+
+export function armWxoPdfIntent(
+  topic: string,
+  level: LearningLevel,
+  language: LearningLanguage,
+  ttlMs = PDF_INTENT_TTL_MS,
+): void {
+  clearPdfIntentTimer();
+  const now = Date.now();
+  const cleanTopic = topic.trim() || 'PDF Chat Request';
+  const expiresAt = now + ttlMs;
+  tracker.setPdfIntent({
+    topic: cleanTopic,
+    level,
+    language,
+    createdAt: now,
+    expiresAt,
+  });
+
+  pdfIntentExpiryHandle = window.setTimeout(() => {
+    const cleared = tracker.clearPdfIntent();
+    pdfIntentExpiryHandle = null;
+    if (cleared) {
+      recordEvent('intent:expired', 'One-shot PDF intent expired before send');
+      updateSnapshot({ pdfIntent: null });
+    }
+  }, ttlMs);
+
+  recordEvent('intent:armed', `route=pdf-intent (${cleanTopic})`);
+  updateSnapshot({
+    pdfIntent: { topic: cleanTopic, expiresAt },
+  });
+}
+
+export function cancelWxoPdfIntent(reason = 'cancelled'): void {
+  clearPdfIntentTimer();
+  const cleared = tracker.clearPdfIntent();
+  if (cleared || snapshot.pdfIntent !== null) {
+    recordEvent(`intent:${reason}`, 'Cleared one-shot PDF routing intent');
+    updateSnapshot({ pdfIntent: null });
+  }
 }
 
 function clearProactiveRefresh(): void {
@@ -318,9 +376,12 @@ function commitReply(info: ParsedReplyInfo, reason = 'final'): void {
   clearStreamSettle();
 
   const isUpdate = decision.action === 'commit-update';
+  const routeTag =
+    decision.correlatedMeta?.routingSource === 'intent' ? 'route=pdf-intent' : '';
   const tags = [
     info.messageId ? `id=${info.messageId.slice(0, 12)}` : '',
     info.isDocumentReply ? 'doc=true' : '',
+    routeTag,
     `${info.text.length} chars`,
     reason !== 'final' ? reason : '',
   ]
@@ -433,9 +494,18 @@ function attachInstanceListeners(instance: WxOChatInstance): void {
 
       if (!result.accepted) return;
 
+      if (result.consumedPdfIntent) {
+        clearPdfIntentTimer();
+        recordEvent('intent:consumed', `route=pdf-intent (${result.meta?.topic || 'PDF'})`);
+      } else if (result.expiredPdfIntent) {
+        clearPdfIntentTimer();
+        recordEvent('intent:expired', 'One-shot PDF intent expired before send');
+      }
+
       const details = [
         info.messageId ? `id=${info.messageId.slice(0, 12)}` : 'native',
         info.attachmentCount > 0 ? `files=${info.attachmentCount}` : '',
+        result.consumedPdfIntent ? 'route=pdf-intent' : '',
         `len=${info.text.length}`,
       ]
         .filter(Boolean)
@@ -447,6 +517,10 @@ function attachInstanceListeners(instance: WxOChatInstance): void {
         awaitingReply: true,
         awaitingSince: Date.now(),
         replyTimedOut: false,
+        pdfIntent:
+          result.consumedPdfIntent || result.expiredPdfIntent
+            ? null
+            : snapshot.pdfIntent,
       });
       startReplyTimeout();
     });
@@ -828,6 +902,10 @@ export async function sendWxoPrompt(
   }
 
   if (meta) {
+    if (meta.kind !== 'pdf' && snapshot.pdfIntent !== null) {
+      clearPdfIntentTimer();
+      recordEvent('intent:cleared-app-send', 'Cleared PDF intent due to unrelated app send');
+    }
     tracker.queueAppMeta({
       ...meta,
       prompt: cleanPrompt,
@@ -846,6 +924,12 @@ export async function sendWxoPrompt(
       awaitingReply: true,
       awaitingSince: Date.now(),
       replyTimedOut: false,
+      pdfIntent: tracker.getActivePdfIntent()
+        ? {
+            topic: tracker.getActivePdfIntent()!.topic,
+            expiresAt: tracker.getActivePdfIntent()!.expiresAt,
+          }
+        : null,
     });
     startReplyTimeout();
     return { ok: true };
@@ -873,6 +957,7 @@ export async function restartWxoConversation(): Promise<WxoActionResult> {
   try {
     clearReplyTimeout();
     clearStreamSettle();
+    clearPdfIntentTimer();
     tracker.resetPending();
     await Promise.resolve(instance.restartConversation());
     recordEvent('conversation:restarted', 'Called instance.restartConversation()');
@@ -880,6 +965,7 @@ export async function restartWxoConversation(): Promise<WxoActionResult> {
       awaitingReply: false,
       awaitingSince: null,
       replyTimedOut: false,
+      pdfIntent: null,
     });
     return { ok: true };
   } catch (err) {

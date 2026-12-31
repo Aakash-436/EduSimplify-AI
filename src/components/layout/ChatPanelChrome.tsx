@@ -28,6 +28,7 @@ export function ChatPanelChrome() {
     setPanelMode,
     closeChat,
     restartChat,
+    cancelPdfIntent,
   } = useWxo();
 
   const isExpanded = panelMode === 'expanded';
@@ -209,6 +210,24 @@ export function ChatPanelChrome() {
                       ? 'Live IBM Agent'
                       : 'Connecting IBM Agent…'}
               </span>
+              {snapshot.pdfIntent && (
+                <span
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ibm-soft px-2 py-0.5 text-[10px] font-semibold text-ibm"
+                  title={`Next native chat send routes to PDF Simplifier (${snapshot.pdfIntent.topic}) — intent only, not proof of grounding`}
+                >
+                  <span className="hidden sm:inline">PDF next</span>
+                  <span className="sm:hidden">PDF</span>
+                  <button
+                    type="button"
+                    onClick={() => cancelPdfIntent('cancelled')}
+                    className="focus-ring cursor-pointer rounded-full p-0.5 text-ibm hover:bg-ibm/15"
+                    aria-label="Cancel PDF routing intent"
+                    title="Cancel PDF routing intent"
+                  >
+                    <X className="size-2.5" />
+                  </button>
+                </span>
+              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
