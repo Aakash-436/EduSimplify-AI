@@ -1,0 +1,17 @@
+node_modules
+dist
+dist-ssr
+.env.local
+.env.*.local
+secrets/
+*.pem
+*.key
+*.log
+.DS_Store
+
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+*.pfx
+*.p12
