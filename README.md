@@ -2,6 +2,8 @@
 
 **Learn Smarter. Understand Better.**
 
+**Live demo:** [edusimplifyai-iota.vercel.app](https://edusimplifyai-iota.vercel.app/) — demo access code required for live AI features; available from the project owner.
+
 An IBM AICTE internship web application built with React 19, TypeScript, Vite, Tailwind CSS v4, Framer Motion, Lucide icons, React Markdown + GFM, and KaTeX, powered directly by a live **IBM watsonx Orchestrate** AI agent secured with RS256 JWT authentication.
 
 > No replacement AI providers, mock AI responses, fabricated statistics, or hardcoded secrets are used. Every prompt dispatches directly to the live IBM watsonx Orchestrate agent via `instance.send()`.
